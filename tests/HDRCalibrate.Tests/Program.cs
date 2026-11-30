@@ -25,6 +25,7 @@ namespace HDRCalibrate.Tests
                 Run("Pinned dwmcore builds bind version, hash and plan", TestPinnedDwmCoreBuilds);
                 Run("Installed dwmcore six-export manifest", TestDwmCoreCompatibility);
                 Run("DWM compatibility follows the SDR shader manifest, not the file hash", TestDwmCoreAlteredFileRejected);
+                Run("Updates that change only other library functions stay compatible", TestComponentStoreDwmCoreCopies);
                 Run("DWM ABI-preserving constant patch dry-run", TestDwmShaderRewrite);
                 Run("All non-target DWM shader bytes remain unchanged", TestDwmNonTargetShadersUnchanged);
                 Run("DWM constant patch boundary matrix", TestDwmShaderRewriteBoundaryMatrix);
@@ -377,12 +378,14 @@ namespace HDRCalibrate.Tests
 
         private static void TestPinnedDwmCoreBuilds()
         {
-            Assert(DwmCoreInspector.VerifiedBuilds.Count == 2
+            Assert(DwmCoreInspector.VerifiedBuilds.Count == 3
                 && DwmCoreInspector.IsVerifiedBuild("10.0.26100.9278 (WinBuild.160101.0800)",
                     "40579ECFA394395677FEC84014C32BA5495F334B6D96C5653FD5CAA129DC1222")
                 && DwmCoreInspector.IsVerifiedBuild("10.0.26100.9949 (WinBuild.160101.0800)",
-                    "32fad20f0efe38789e20130881e5f003ad4d8283926546ba22f4fe72e510e932"),
-                "The checked 9278 and 9949 builds are not both listed.");
+                    "32fad20f0efe38789e20130881e5f003ad4d8283926546ba22f4fe72e510e932")
+                && DwmCoreInspector.IsVerifiedBuild("10.0.26100.9949 (WinBuild.160101.0800)",
+                    "A3C7441A4B53A302F836A3B9B04EFA343E320E2D0CFFCE730601F89689FB7B48"),
+                "The checked 9278, 9949 (UBR 9711) and 9949 (UBR 9974) builds are not all listed.");
             // A version is only labelled checked together with its own file hash.
             Assert(!DwmCoreInspector.IsVerifiedBuild("10.0.26100.9278 (WinBuild.160101.0800)",
                     "32FAD20F0EFE38789E20130881E5F003AD4D8283926546BA22F4FE72E510E932")
@@ -485,6 +488,38 @@ namespace HDRCalibrate.Tests
             {
                 if (File.Exists(path)) File.Delete(path);
             }
+        }
+
+        private static void TestComponentStoreDwmCoreCopies()
+        {
+            // Known Windows builds whose libraries differ (115/115/83 functions at
+            // index 10/11 up to 139/139/107 at 16/17) around byte-identical SDR
+            // exports. Copies kept in WinSxS are checked where present.
+            var known = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["40579ECFA394395677FEC84014C32BA5495F334B6D96C5653FD5CAA129DC1222"] = "9278",
+                ["32FAD20F0EFE38789E20130881E5F003AD4D8283926546BA22F4FE72E510E932"] = "9711",
+                ["A3C7441A4B53A302F836A3B9B04EFA343E320E2D0CFFCE730601F89689FB7B48"] = "9974"
+            };
+            var store = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "WinSxS");
+            var checkedCopies = new List<string>();
+            foreach (var directory in Directory.Exists(store)
+                ? Directory.GetDirectories(store, "amd64_microsoft-windows-d..wmanager-compositor_31bf3856ad364e35_*")
+                : new string[0])
+            {
+                var path = Path.Combine(directory, "dwmcore.dll");
+                if (!File.Exists(path)) continue;
+                string hash;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (var stream = File.OpenRead(path))
+                    hash = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", string.Empty);
+                if (!known.TryGetValue(hash, out var build)) continue;
+                var result = DwmCoreInspector.InspectFile(path);
+                Assert(result.IsCompatible && result.ValidatedSdrShaderCount == 6 && result.ValidatedParentLibraryCount == 3,
+                    "dwmcore.dll " + build + " was rejected although its SDR exports are unchanged: " + result.Reason);
+                checkedCopies.Add(build);
+            }
+            Console.WriteLine("WINSXS DWMCORE: " + (checkedCopies.Count == 0 ? "no known copies" : string.Join(", ", checkedCopies)));
         }
 
         private static int IndexOf(byte[] haystack, byte[] needle)

@@ -276,9 +276,9 @@ namespace HDRCalibrate.Dwm
                     || patchedParent.Size != originalParent.Size
                     || !DxbcContainer.VerifyChecksum(modified, patchedParent))
                     throw new InvalidDataException("Eine konstantengepatchte DWM-Profilbibliothek ist ungültig.");
-                var specifications = targets.Where(target => target.Parent.Offset == originalParent.Offset)
-                    .Select(target => target.Specification).ToList();
-                DwmCoreInspector.ValidateParentReflection(modified, patchedParent, specifications);
+                // The constant patch keeps every offset, so the LIBF positions still hold.
+                var exports = targets.Where(target => target.Parent.Offset == originalParent.Offset).ToList();
+                DwmCoreInspector.ValidateParentReflection(modified, patchedParent, exports);
                 D3DCompiler.ValidateDxbc(DxbcContainer.Slice(modified, patchedParent), "konstantengepatchte DWM-Profilbibliothek");
             }
         }

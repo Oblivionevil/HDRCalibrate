@@ -27,9 +27,6 @@ namespace HDRCalibrate.Dwm
         public DwmShaderProfile Profile { get; set; }
         public DwmShaderKind Kind { get; set; }
         public bool IsPatchTarget { get; set; }
-        public string ParentChecksumHex { get; set; }
-        public int ParentFunctionCount { get; set; }
-        public int FunctionIndex { get; set; }
         public int SlotSize { get; set; }
         public string[] OrderedChunks { get; set; }
     }
@@ -39,6 +36,8 @@ namespace HDRCalibrate.Dwm
         public DwmTargetShader Specification { get; set; }
         public DxbcBlob Blob { get; set; }
         public DxbcBlob Parent { get; set; }
+        /// <summary>LIBF position of the export in its parent library.</summary>
+        public int FunctionIndex { get; set; }
     }
 
     internal sealed class DwmShaderManifestValidation
@@ -67,10 +66,10 @@ namespace HDRCalibrate.Dwm
     {
         /// <summary>
         /// Builds this release was checked against. They are informational only:
-        /// compatibility follows the exact SDR shader manifest below (six export
-        /// checksums, three parent library checksums, slots, indices and full
-        /// reflection), so a Windows update that leaves those bytes unchanged
-        /// needs no new HDR Calibrate version. Every build still needs the
+        /// compatibility follows the SDR shader manifest below (six export
+        /// checksums, slot sizes, chunk order, one library per profile with a
+        /// valid container and matching reflection), so a Windows update that
+        /// leaves the exports unchanged needs no new HDR Calibrate version. Every build still needs the
         /// supervised 5-second test before Apply, and approvals stay bound to the
         /// exact tested file.
         /// </summary>
@@ -81,7 +80,11 @@ namespace HDRCalibrate.Dwm
             // Binary 10.0.26100.9711 (KB5127690); Windows reports the resource
             // version 9949 for System32. All 458 DXBC blobs equal 9278's.
             new VerifiedDwmCoreBuild("10.0.26100.9949 (WinBuild.160101.0800)",
-                "32FAD20F0EFE38789E20130881E5F003AD4D8283926546BA22F4FE72E510E932")
+                "32FAD20F0EFE38789E20130881E5F003AD4D8283926546BA22F4FE72E510E932"),
+            // Binary 10.0.26100.9974 (KB5132688); System32 still reports 9949.
+            // The six exports are byte-identical; their libraries grew to 139/139/107.
+            new VerifiedDwmCoreBuild("10.0.26100.9949 (WinBuild.160101.0800)",
+                "A3C7441A4B53A302F836A3B9B04EFA343E320E2D0CFFCE730601F89689FB7B48")
         };
 
         /// <summary>Version and hash must belong to the same checked build.</summary>
@@ -99,22 +102,22 @@ namespace HDRCalibrate.Dwm
         {
             NewShader("4CDE30EDFF9BEE225DA9465FDF59CD84", D3DCompiler.AlphaFunctionName,
                 DwmShaderProfile.Level10_0, DwmShaderKind.Alpha, true,
-                "3191B088A09F9D27061FD85EAB64C6EB", 133, 16, 1024, NativeChunks),
+                1024, NativeChunks),
             NewShader("7042A5DE5C816B2D89D14AD3CCD76569", D3DCompiler.OpaqueFunctionName,
                 DwmShaderProfile.Level10_0, DwmShaderKind.Opaque, true,
-                "3191B088A09F9D27061FD85EAB64C6EB", 133, 17, 896, NativeChunks),
+                896, NativeChunks),
             NewShader("96E6D1589255ECCD1DD7D4DBEC54D285", D3DCompiler.AlphaFunctionName,
                 DwmShaderProfile.Level9_3, DwmShaderKind.Alpha, true,
-                "97A90639688B740B67F6A6E5F978E579", 133, 16, 1412, DownlevelChunks),
+                1412, DownlevelChunks),
             NewShader("2126B037C1A2FBDDE355B6E6DD9CAF3C", D3DCompiler.OpaqueFunctionName,
                 DwmShaderProfile.Level9_3, DwmShaderKind.Opaque, true,
-                "97A90639688B740B67F6A6E5F978E579", 133, 17, 1220, DownlevelChunks),
+                1220, DownlevelChunks),
             NewShader("2C8926FFE229F05D967C72668DC3ADDB", D3DCompiler.AlphaFunctionName,
                 DwmShaderProfile.Level9_1, DwmShaderKind.Alpha, true,
-                "586540FE8C6E9F947BECAA1F60DF7B92", 101, 16, 1424, DownlevelChunks),
+                1424, DownlevelChunks),
             NewShader("F693BFBBAF24B3D9366354BE8898A7F5", D3DCompiler.OpaqueFunctionName,
                 DwmShaderProfile.Level9_1, DwmShaderKind.Opaque, true,
-                "586540FE8C6E9F947BECAA1F60DF7B92", 101, 17, 1220, DownlevelChunks)
+                1220, DownlevelChunks)
         };
 
         internal static readonly DwmTargetShader[] Targets =
@@ -214,29 +217,30 @@ namespace HDRCalibrate.Dwm
                 if (!match.Chunks.Select(chunk => chunk.FourCc).SequenceEqual(specification.OrderedChunks))
                     throw new InvalidDataException("Ein SDR-Manifesteintrag besitzt nicht die freigegebene Chunkfolge.");
 
+                // The library around the export is identified structurally, not by
+                // its checksum: Windows updates add or change unrelated functions in
+                // it (9974 grew all three by six) while the patched exports stay
+                // byte-identical. Its container and reflection are still verified.
                 var parent = FindParentLibrary(blobs, match);
                 if (parent == null)
                     throw new InvalidDataException("Der exakte LIBF-Elterncontainer eines SDR-Manifesteintrags fehlt.");
                 if (!DxbcContainer.VerifyChecksum(image, parent))
                     throw new InvalidDataException("Die Prüfsumme einer DWM-Shaderbibliothek ist ungültig.");
-                if (!string.Equals(DxbcContainer.GetStoredChecksumHex(image, parent), specification.ParentChecksumHex,
-                        StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Ein SDR-Export liegt nicht in der freigegebenen Profilbibliothek.");
 
                 var libfChunks = parent.Chunks
                     .Where(chunk => string.Equals(chunk.FourCc, "LIBF", StringComparison.Ordinal)).ToList();
-                if (libfChunks.Count != specification.ParentFunctionCount)
-                    throw new InvalidDataException("Eine DWM-Profilbibliothek besitzt eine unerwartete Funktionsanzahl.");
                 var functionIndex = libfChunks.FindIndex(chunk =>
                     chunk.DataOffset == match.Offset && chunk.DataSize == match.Size);
-                if (functionIndex != specification.FunctionIndex)
-                    throw new InvalidDataException("Ein DWM-SDR-Export liegt am falschen Bibliotheksindex.");
+                if (functionIndex < 0 || libfChunks.Count(chunk =>
+                        chunk.DataOffset == match.Offset && chunk.DataSize == match.Size) != 1)
+                    throw new InvalidDataException("Ein DWM-SDR-Export ist nicht genau einmal in seiner Bibliothek verzeichnet.");
 
                 validated.Add(new ValidatedDwmShader
                 {
                     Specification = specification,
                     Blob = match,
-                    Parent = parent
+                    Parent = parent,
+                    FunctionIndex = functionIndex
                 });
             }
 
@@ -248,9 +252,10 @@ namespace HDRCalibrate.Dwm
             foreach (var parent in parents)
             {
                 var entries = validated.Where(item => item.Parent.Offset == parent.Offset).ToList();
-                if (entries.Count != 2 || entries.Select(item => item.Specification.Kind).Distinct().Count() != 2)
+                if (entries.Count != 2 || entries.Select(item => item.Specification.Kind).Distinct().Count() != 2
+                    || entries.Select(item => item.Specification.Profile).Distinct().Count() != 1)
                     throw new InvalidDataException("Eine DWM-Profilbibliothek enthält nicht exakt das erwartete Exportpaar.");
-                ValidateParentReflection(image, parent, entries.Select(item => item.Specification));
+                ValidateParentReflection(image, parent, entries);
             }
 
             return new DwmShaderManifestValidation
@@ -264,18 +269,23 @@ namespace HDRCalibrate.Dwm
         internal static void ValidateParentReflection(
             byte[] image,
             DxbcBlob parent,
-            IEnumerable<DwmTargetShader> specifications)
+            IEnumerable<ValidatedDwmShader> exports)
         {
-            var entries = specifications.ToList();
+            var entries = exports.ToList();
             var library = D3DLibraryReflection.Reflect(DxbcContainer.Slice(image, parent));
-            var expectedFunctionCount = entries.Select(entry => entry.ParentFunctionCount).Distinct().Single();
-            if (library.Functions.Count != expectedFunctionCount || library.Flags != 0)
+            // D3D must see exactly the functions the container lists, so the LIBF
+            // position of each export is also its reflected function.
+            var libfCount = parent.Chunks.Count(chunk => string.Equals(chunk.FourCc, "LIBF", StringComparison.Ordinal));
+            if (library.Functions.Count != libfCount || library.Flags != 0)
                 throw new InvalidDataException("D3D-Reflection meldet unerwartete Bibliotheksmetadaten.");
             foreach (var entry in entries)
             {
                 if (entry.FunctionIndex < 0 || entry.FunctionIndex >= library.Functions.Count)
                     throw new InvalidDataException("Ein SDR-Funktionsindex liegt außerhalb der reflektierten Bibliothek.");
-                ValidateFunctionReflection(library.Functions[entry.FunctionIndex], entry);
+                ValidateFunctionReflection(library.Functions[entry.FunctionIndex], entry.Specification);
+                if (library.Functions.Count(function => string.Equals(function.Name, entry.Specification.FunctionName,
+                        StringComparison.Ordinal)) != 1)
+                    throw new InvalidDataException("Ein DWM-SDR-Export ist in seiner Bibliothek nicht eindeutig benannt.");
             }
         }
 
@@ -346,9 +356,6 @@ namespace HDRCalibrate.Dwm
             DwmShaderProfile profile,
             DwmShaderKind kind,
             bool isPatchTarget,
-            string parentChecksum,
-            int parentFunctionCount,
-            int functionIndex,
             int slotSize,
             string[] orderedChunks)
         {
@@ -359,9 +366,6 @@ namespace HDRCalibrate.Dwm
                 Profile = profile,
                 Kind = kind,
                 IsPatchTarget = isPatchTarget,
-                ParentChecksumHex = parentChecksum,
-                ParentFunctionCount = parentFunctionCount,
-                FunctionIndex = functionIndex,
                 SlotSize = slotSize,
                 OrderedChunks = orderedChunks
             };

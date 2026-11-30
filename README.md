@@ -1,4 +1,4 @@
-# HDR Calibrate 1.8.0
+# HDR Calibrate 1.8.1
 
 [![Downloads gesamt](https://img.shields.io/github/downloads/Oblivionevil/HDRCalibrate/total?label=Downloads%20gesamt)](https://github.com/Oblivionevil/HDRCalibrate/releases)
 [![Downloads aktuelle Version](https://img.shields.io/github/downloads/Oblivionevil/HDRCalibrate/latest/total?label=Downloads%20aktuelle%20Version)](https://github.com/Oblivionevil/HDRCalibrate/releases/latest)
@@ -8,14 +8,22 @@ aktiviertem Windows-HDR ausschließlich die von DWM zusammengesetzten
 SDR-Flächen an. Anwendungen werden nicht gehookt und Windows-Dateien werden
 nicht verändert.
 
+**Neu in 1.8.1: Windows-Update vom November 2026 (KB5132688).** Es hat die
+drei DWM-Shaderbibliotheken um je sechs fremde Funktionen erweitert; die sechs
+SDR-Exporte selbst sind byte-identisch geblieben. 1.8.0 hat die Bibliotheken
+noch an ihre Prüfsummen gebunden und deshalb gesperrt. Jetzt werden sie
+strukturell geprüft (gültiger Container, genau ein Exportpaar desselben
+Profils, D3D-Reflection passend zur Funktionsliste), sodass auch solche
+Updates keine neue Version mehr brauchen. Die nativen Dateien liegen in
+`Native\1.8.1`.
+
 **Neu in 1.8.0: Windows-Updates ohne neue App-Version.** Die globale
 SDR-Korrektur ist nicht mehr an eine Liste bestimmter `dwmcore.dll`-Dateien
 gebunden, sondern an das geprüfte SDR-Shadermanifest. Ein Windows-Update, das
 diese Shader nicht ändert, braucht deshalb keine neue HDR-Calibrate-Version;
 nach dem Update genügt der übliche 5-Sekunden-Test. Ändert ein Update die
 Shader, bleibt der Schreibpfad gesperrt und die App sagt, dass eine neue
-Version nötig ist. Details unter „Fail-closed-Kompatibilität“. Die nativen
-Dateien liegen in `Native\1.8.0`.
+Version nötig ist. Details unter „Fail-closed-Kompatibilität“.
 
 **Neu in 1.7.5 (Fehlerbehebungen):** Eine beim 5-Sekunden-Test abgelehnte
 UAC-Abfrage lässt den bisherigen Testnachweis und die Startfreigabe unverändert;
@@ -366,10 +374,13 @@ liest sie sofort zur Kontrolle zurück.
 
 Freigegeben wird nicht eine bestimmte `dwmcore.dll`, sondern ihr
 SDR-Shadermanifest: die sechs SDR→scRGB-Exporte (FL9.1, FL9.3, FL10) mit ihren
-DXBC-Prüfsummen, ihre drei Profilbibliotheken mit deren Prüfsummen
-(133/133/101 Funktionen, SDR-Exportpaar an Index 16/17), Slotgrößen,
-Chunkfolge und die vollständige D3D-Reflection. Nur wenn alles davon
-byteweise mit dem geprüften Manifest übereinstimmt, ist der Schreibpfad offen.
+DXBC-Prüfsummen, Slotgrößen, Chunkfolge und Exportnamen. Jedes Exportpaar muss
+genau einmal in genau einer eigenen Profilbibliothek desselben Profils liegen,
+deren Containerprüfsumme gültig ist und deren D3D-Reflection exakt die
+verzeichneten Funktionen mit der erwarteten Export-ABI meldet. Die übrigen
+Funktionen dieser Bibliotheken dürfen sich ändern (bisher 115/115/83 bis
+139/139/107 Funktionen, Exportpaar an Index 10/11 bzw. 16/17). Nur wenn das
+alles zutrifft, ist der Schreibpfad offen.
 
 **Ein Windows-Update braucht deshalb keine neue HDR-Calibrate-Version**, solange
 es diese Shader nicht ändert. Ändert es auch nur ein Byte darin, bleibt der
@@ -390,6 +401,10 @@ Vorab geprüft (Version und SHA-256 gehören jeweils zusammen):
 |---|---|
 | `10.0.26100.9278 (WinBuild.160101.0800)` | `40579ECFA394395677FEC84014C32BA5495F334B6D96C5653FD5CAA129DC1222` |
 | `10.0.26100.9949 (WinBuild.160101.0800)` | `32FAD20F0EFE38789E20130881E5F003AD4D8283926546BA22F4FE72E510E932` |
+| `10.0.26100.9949 (WinBuild.160101.0800)`, Binärdatei 9974 | `A3C7441A4B53A302F836A3B9B04EFA343E320E2D0CFFCE730601F89689FB7B48` |
+
+Die dritte Zeile ist KB5132688 (UBR 9974): Windows meldet für System32 weiter
+die Ressourcenversion 9949, die Binärdatei selbst trägt 10.0.26100.9974.
 
 Bei 9949 trägt die Binärdatei selbst die Version 10.0.26100.9711 (UBR 9711,
 KB5127690); Windows meldet für System32 die Ressourcenversion 9949. Beide
