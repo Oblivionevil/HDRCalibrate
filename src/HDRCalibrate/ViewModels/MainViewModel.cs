@@ -884,9 +884,12 @@ namespace HDRCalibrate.ViewModels
                     StatusMessage = (detected.Count == 0
                         ? "Windows meldet keinen aktiven Monitor."
                         : $"{detected.Count} aktiver Monitor erkannt; DWM-SDR-Pfad statisch verifiziert.")
-                        + (_preflight.DwmCoreVerifiedBuild
-                            ? string.Empty
-                            : " Neuer Windows-Build mit unveränderten SDR-Shadern: vor dem Anwenden 5 Sekunden testen.")
+                        + (_preflight.RecognizedShaderCount > 0
+                            ? " Windows hat " + _preflight.RecognizedShaderCount + " SDR-Shader neu kompiliert; sie wurden automatisch erkannt, " +
+                              "sind aber nicht vorab geprüft. Vor dem Anwenden 5 Sekunden testen und das Bild genau prüfen."
+                            : _preflight.DwmCoreVerifiedBuild
+                                ? string.Empty
+                                : " Neuer Windows-Build mit unveränderten SDR-Shadern: vor dem Anwenden 5 Sekunden testen.")
                         + legacyStateWarning;
                 }
             }

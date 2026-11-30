@@ -13,12 +13,19 @@ namespace HDRCalibrate.Dwm
         private const float OriginalBreakpoint = 0.04045f;
         private const float OriginalOffset = 0.055f;
         private const float OriginalScale = 0.94786733f;
+        // SM4 opcodes of the sRGB transfer roles in the SDR exports.
+        private const uint OpcodeAdd = 0;
+        private const uint OpcodeGe = 29;
+        private const uint OpcodeCustomData = 53;
+        private const uint OpcodeMul = 56;
 
         private sealed class ConstantPatch
         {
             public string Name { get; set; }
             public float From { get; set; }
             public float To { get; set; }
+            /// <summary>The instruction whose 4-component immediate operand holds the constant.</summary>
+            public uint Opcode { get; set; }
         }
 
         public static byte[] Rewrite(byte[] originalImage, CalibrationSettings settings, out DwmRewriteReport report)
@@ -52,6 +59,11 @@ namespace HDRCalibrate.Dwm
                         throw new InvalidDataException(
                             "Die Konstante " + constantPatch.Name + " wurde im freigegebenen SHDR-Code " +
                             matches.Count + "-mal statt genau einmal gefunden.");
+                    // The bytes alone could sit anywhere. The constant must keep its
+                    // role in the sRGB transfer, also in a shader Windows recompiled.
+                    if (!IsImmediateOperandOf(originalImage, shaderChunk, matches[0], constantPatch.Opcode))
+                        throw new InvalidDataException(
+                            "Die Konstante " + constantPatch.Name + " ist im SHDR-Code kein Operand der erwarteten sRGB-Rechenoperation.");
 
                     WriteFloatTriple(modified, matches[0], constantPatch.To);
                     if (!FloatTripleEquals(modified, matches[0], constantPatch.To))
@@ -174,11 +186,45 @@ namespace HDRCalibrate.Dwm
             var scale = checked((float)Math.Pow(brightnessFactor, 1.0 / settings.Gamma));
             return new[]
             {
-                new ConstantPatch { Name = "Exponent 2,4", From = OriginalExponent, To = checked((float)settings.Gamma) },
-                new ConstantPatch { Name = "sRGB-Knick 0,04045", From = OriginalBreakpoint, To = 0.0f },
-                new ConstantPatch { Name = "sRGB-Offset 0,055", From = OriginalOffset, To = 0.0f },
-                new ConstantPatch { Name = "sRGB-Skalierung 1/1,055", From = OriginalScale, To = scale }
+                new ConstantPatch { Name = "Exponent 2,4", From = OriginalExponent, To = checked((float)settings.Gamma), Opcode = OpcodeMul },
+                new ConstantPatch { Name = "sRGB-Knick 0,04045", From = OriginalBreakpoint, To = 0.0f, Opcode = OpcodeGe },
+                new ConstantPatch { Name = "sRGB-Offset 0,055", From = OriginalOffset, To = 0.0f, Opcode = OpcodeAdd },
+                new ConstantPatch { Name = "sRGB-Skalierung 1/1,055", From = OriginalScale, To = scale, Opcode = OpcodeMul }
             };
+        }
+
+        /// <summary>
+        /// Walks the SM4 instruction stream and checks that the triple at
+        /// <paramref name="tripleOffset"/> is the x/y/z of a 4-component
+        /// immediate32 operand inside an instruction with the given opcode.
+        /// </summary>
+        private static bool IsImmediateOperandOf(byte[] image, DxbcChunk shader, int tripleOffset, uint opcode)
+        {
+            if ((tripleOffset - shader.DataOffset) % 4 != 0 || shader.DataSize < 8 || shader.DataSize % 4 != 0) return false;
+            var dwords = shader.DataSize / 4;
+            uint Read(int index) => BitConverter.ToUInt32(image, shader.DataOffset + index * 4);
+            if (Read(1) != dwords) return false;
+            var triple = (tripleOffset - shader.DataOffset) / 4;
+            for (var at = 2; at < dwords;)
+            {
+                var token = Read(at);
+                var current = token & 0x7FF;
+                var length = current == OpcodeCustomData
+                    ? (at + 1 < dwords ? (int)Read(at + 1) : 0)
+                    : (int)((token >> 24) & 0x7F);
+                if (length <= 0 || length > dwords - at) return false;
+                if (triple - 1 > at && triple + 3 < at + length)
+                {
+                    var operand = Read(triple - 1);
+                    return current == opcode
+                        && (operand & 0x80000000u) == 0
+                        && ((operand >> 12) & 0xFF) == 4
+                        && (operand & 3) == 2
+                        && ((operand >> 20) & 3) == 0;
+                }
+                at += length;
+            }
+            return false;
         }
 
         private static IReadOnlyList<int> FindFloatTriple(byte[] image, int offset, int length, float value)

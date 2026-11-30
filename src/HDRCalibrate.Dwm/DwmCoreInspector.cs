@@ -38,6 +38,11 @@ namespace HDRCalibrate.Dwm
         public DxbcBlob Parent { get; set; }
         /// <summary>LIBF position of the export in its parent library.</summary>
         public int FunctionIndex { get; set; }
+        /// <summary>
+        /// False for an export Windows recompiled: it was recognized by name,
+        /// profile, ABI and the four anchored sRGB constants, not by its checksum.
+        /// </summary>
+        public bool IsKnownChecksum { get; set; }
     }
 
     internal sealed class DwmShaderManifestValidation
@@ -156,19 +161,25 @@ namespace HDRCalibrate.Dwm
                 catch (InvalidDataException ex)
                 {
                     throw new NotSupportedException(
-                        "Diese dwmcore.dll (" + result.DwmCoreVersion + ") enthält nicht das geprüfte SDR-Shadermanifest: " +
+                        "In dieser dwmcore.dll (" + result.DwmCoreVersion + ") wurden die SDR-Shader nicht sicher erkannt: " +
                         ex.Message + " Dieses Windows-Update braucht eine neue HDR-Calibrate-Version.", ex);
                 }
                 result.TargetShaderCount = Targets.Length;
                 result.ValidatedSdrShaderCount = validation.Shaders.Count;
                 result.ValidatedParentLibraryCount = validation.Parents.Count;
+                result.RecognizedShaderCount = validation.Shaders.Count(shader => !shader.IsKnownChecksum);
                 result.IsCompatible = validation.Shaders.Count == AllSdrShaders.Length && validation.Parents.Count == 3;
                 result.Reason = !result.IsCompatible
                     ? "Das erwartete DWM-SDR-Shadermanifest ist unvollständig."
-                    : "Alle sechs DWM-SDR→scRGB-Exporte (FL9.1, FL9.3 und FL10) in drei Profilbibliotheken wurden per Hash, Struktur und D3D-Reflection als Patchziele validiert." +
-                        (result.IsVerifiedBuild
-                            ? string.Empty
-                            : " Neuer Windows-Build: Die SDR-Shader sind byte-identisch mit dem geprüften Manifest; der überwachte 5-Sekunden-Test vor dem Anwenden ist hier besonders wichtig.");
+                    : result.RecognizedShaderCount > 0
+                        ? "Alle sechs DWM-SDR→scRGB-Exporte (FL9.1, FL9.3 und FL10) wurden gefunden. " +
+                          result.RecognizedShaderCount + " davon hat Windows neu kompiliert; sie wurden automatisch an Name, Profil, " +
+                          "Schnittstelle und den vier sRGB-Konstanten erkannt, sind aber nicht vorab geprüft. " +
+                          "Vor dem Anwenden unbedingt 5 Sekunden testen und das Bild prüfen."
+                        : "Alle sechs DWM-SDR→scRGB-Exporte (FL9.1, FL9.3 und FL10) in drei Profilbibliotheken wurden per Hash, Struktur und D3D-Reflection als Patchziele validiert." +
+                            (result.IsVerifiedBuild
+                                ? string.Empty
+                                : " Neuer Windows-Build: Die SDR-Shader sind byte-identisch mit dem geprüften Manifest; der überwachte 5-Sekunden-Test vor dem Anwenden ist hier besonders wichtig.");
             }
             catch (Exception ex)
             {
@@ -182,45 +193,35 @@ namespace HDRCalibrate.Dwm
         {
             if (image == null) throw new ArgumentNullException(nameof(image));
             var blobs = DxbcContainer.FindAll(image);
-            var manifestChecksums = new HashSet<string>(
-                AllSdrShaders.Select(shader => shader.ChecksumHex), StringComparer.OrdinalIgnoreCase);
+            // Every function blob named like an SDR->scRGB export is a candidate.
+            // Exactly one per profile and kind must exist; a known checksum marks it
+            // as checked, otherwise it is a recompiled export that must pass the
+            // structural, ABI and (in the rewriter) anchored-constant checks.
             var candidateFunctions = blobs
                 .Where(blob => !blob.Chunks.Any(chunk => string.Equals(chunk.FourCc, "LIBF", StringComparison.Ordinal))
                     && blob.GetChunk("LFS0") != null
                     && (DxbcContainer.ContainsAscii(image, blob, D3DCompiler.AlphaFunctionName)
                         || DxbcContainer.ContainsAscii(image, blob, D3DCompiler.OpaqueFunctionName)))
                 .ToList();
-            if (candidateFunctions.Count != AllSdrShaders.Length
-                || candidateFunctions.Any(blob => !manifestChecksums.Contains(DxbcContainer.GetStoredChecksumHex(image, blob))))
+            if (candidateFunctions.Count != AllSdrShaders.Length)
                 throw new InvalidDataException(
                     "dwmcore.dll enthält " + candidateFunctions.Count +
-                    " statt exakt sechs freigegebener SDR→scRGB-Funktionsvarianten.");
+                    " statt exakt sechs SDR→scRGB-Funktionsvarianten.");
 
+            var reflections = new Dictionary<int, D3DLibraryInfo>();
             var validated = new List<ValidatedDwmShader>(AllSdrShaders.Length);
-            foreach (var specification in AllSdrShaders)
+            foreach (var match in candidateFunctions)
             {
-                var matches = blobs.Where(blob => string.Equals(
-                    DxbcContainer.GetStoredChecksumHex(image, blob), specification.ChecksumHex,
-                    StringComparison.OrdinalIgnoreCase)).ToList();
-                if (matches.Count != 1)
-                    throw new InvalidDataException(
-                        "Shader " + specification.FunctionName + " mit Hash " + specification.ChecksumHex +
-                        " wurde " + matches.Count + "-mal statt genau einmal gefunden.");
-
-                var match = matches[0];
                 if (!DxbcContainer.VerifyChecksum(image, match))
-                    throw new InvalidDataException("Die DXBC-Prüfsumme eines SDR-Manifesteintrags ist ungültig.");
-                if (match.Size != specification.SlotSize)
-                    throw new InvalidDataException("Ein SDR-Manifesteintrag besitzt nicht die freigegebene LIBF-Slotgröße.");
-                if (!DxbcContainer.ContainsAscii(image, match, specification.FunctionName))
-                    throw new InvalidDataException("Ein SDR-Manifesteintrag trägt nicht den erwarteten Exportnamen.");
-                if (!match.Chunks.Select(chunk => chunk.FourCc).SequenceEqual(specification.OrderedChunks))
-                    throw new InvalidDataException("Ein SDR-Manifesteintrag besitzt nicht die freigegebene Chunkfolge.");
+                    throw new InvalidDataException("Die DXBC-Prüfsumme eines SDR-Exports ist ungültig.");
+                var kind = DxbcContainer.ContainsAscii(image, match, D3DCompiler.OpaqueFunctionName)
+                    ? DwmShaderKind.Opaque : DwmShaderKind.Alpha;
+                var functionName = kind == DwmShaderKind.Opaque ? D3DCompiler.OpaqueFunctionName : D3DCompiler.AlphaFunctionName;
 
                 // The library around the export is identified structurally, not by
                 // its checksum: Windows updates add or change unrelated functions in
-                // it (9974 grew all three by six) while the patched exports stay
-                // byte-identical. Its container and reflection are still verified.
+                // it (9974 grew all three by six). Its container and reflection are
+                // still verified.
                 var parent = FindParentLibrary(blobs, match);
                 if (parent == null)
                     throw new InvalidDataException("Der exakte LIBF-Elterncontainer eines SDR-Manifesteintrags fehlt.");
@@ -235,14 +236,39 @@ namespace HDRCalibrate.Dwm
                         chunk.DataOffset == match.Offset && chunk.DataSize == match.Size) != 1)
                     throw new InvalidDataException("Ein DWM-SDR-Export ist nicht genau einmal in seiner Bibliothek verzeichnet.");
 
+                if (!reflections.TryGetValue(parent.Offset, out var library))
+                    reflections[parent.Offset] = library = D3DLibraryReflection.Reflect(DxbcContainer.Slice(image, parent));
+                if (functionIndex >= library.Functions.Count
+                    || !string.Equals(library.Functions[functionIndex].Name, functionName, StringComparison.Ordinal))
+                    throw new InvalidDataException("D3D-Reflection meldet an der Position eines SDR-Exports eine andere Funktion.");
+                var level = library.Functions[functionIndex].MinFeatureLevel;
+                var profile = level == 0xA000u ? DwmShaderProfile.Level10_0
+                    : level == 0x9300u ? DwmShaderProfile.Level9_3
+                    : level == 0x9100u ? DwmShaderProfile.Level9_1
+                    : throw new InvalidDataException("Ein SDR-Export hat ein unbekanntes Feature-Level.");
+                var specification = AllSdrShaders.Single(item => item.Profile == profile && item.Kind == kind);
+                if (validated.Any(item => item.Specification == specification))
+                    throw new InvalidDataException("Ein SDR-Export kommt für dasselbe Profil mehrfach vor.");
+
+                var knownChecksum = string.Equals(DxbcContainer.GetStoredChecksumHex(image, match),
+                    specification.ChecksumHex, StringComparison.OrdinalIgnoreCase);
+                if (knownChecksum && match.Size != specification.SlotSize)
+                    throw new InvalidDataException("Ein SDR-Manifesteintrag besitzt nicht die freigegebene LIBF-Slotgröße.");
+                // A recompile may reorder bytes, but not add or drop chunks.
+                if (!match.Chunks.Select(chunk => chunk.FourCc).OrderBy(name => name, StringComparer.Ordinal)
+                        .SequenceEqual(specification.OrderedChunks.OrderBy(name => name, StringComparer.Ordinal)))
+                    throw new InvalidDataException("Ein SDR-Export besitzt nicht die erwarteten DXBC-Chunks.");
+
                 validated.Add(new ValidatedDwmShader
                 {
                     Specification = specification,
                     Blob = match,
                     Parent = parent,
-                    FunctionIndex = functionIndex
+                    FunctionIndex = functionIndex,
+                    IsKnownChecksum = knownChecksum
                 });
             }
+            validated = validated.OrderBy(item => Array.IndexOf(AllSdrShaders, item.Specification)).ToList();
 
             var parents = validated.Select(item => item.Parent)
                 .GroupBy(parent => parent.Offset).Select(group => group.First()).ToList();

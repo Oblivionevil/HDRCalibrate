@@ -49,6 +49,8 @@ namespace HDRCalibrate.Dwm
         public string DwmCoreVersion { get; set; }
         /// <summary>Preflight only: the dwmcore.dll is one of the checked builds.</summary>
         public bool DwmCoreVerifiedBuild { get; set; }
+        /// <summary>Preflight only: SDR exports recognized without a known checksum.</summary>
+        public int RecognizedShaderCount { get; set; }
         public long DwmStartTimeUtcTicks { get; set; }
         public int PatchedShaderCount { get; set; }
         public int PatchedConstantVectorCount { get; set; }
@@ -84,6 +86,8 @@ namespace HDRCalibrate.Dwm
         public string DwmCoreSha256 { get; set; }
         /// <summary>One of the builds this release was checked against (informational).</summary>
         public bool IsVerifiedBuild { get; set; }
+        /// <summary>SDR exports recompiled by Windows and recognized without a known checksum.</summary>
+        public int RecognizedShaderCount { get; set; }
         public string Reason { get; set; }
     }
 

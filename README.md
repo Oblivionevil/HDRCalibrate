@@ -1,4 +1,4 @@
-# HDR Calibrate 1.8.1
+# HDR Calibrate 1.9.0
 
 [![Downloads gesamt](https://img.shields.io/github/downloads/Oblivionevil/HDRCalibrate/total?label=Downloads%20gesamt)](https://github.com/Oblivionevil/HDRCalibrate/releases)
 [![Downloads aktuelle Version](https://img.shields.io/github/downloads/Oblivionevil/HDRCalibrate/latest/total?label=Downloads%20aktuelle%20Version)](https://github.com/Oblivionevil/HDRCalibrate/releases/latest)
@@ -8,14 +8,24 @@ aktiviertem Windows-HDR ausschließlich die von DWM zusammengesetzten
 SDR-Flächen an. Anwendungen werden nicht gehookt und Windows-Dateien werden
 nicht verändert.
 
+**Neu in 1.9.0: Auch neu kompilierte SDR-Shader brauchen kein App-Update.**
+Kompiliert Windows die sechs SDR-Shader neu, erkennt die App sie jetzt
+automatisch, statt zu sperren: an Exportname, Feature-Level und
+D3D-Schnittstelle sowie daran, dass jede der vier sRGB-Konstanten genau einmal
+als Operand ihrer Rechenoperation vorkommt (0,055 in ADD, 1/1,055 und 2,4 in
+MUL, 0,04045 in GE). Solche Shader sind nicht vorab geprüft; die App weist
+darauf hin, und vor dem Anwenden ist der überwachte 5-Sekunden-Test mit
+Watchdog Pflicht. Fehlt eine Konstante oder steht sie in einer anderen
+Operation, bleibt der Schreibpfad gesperrt. Die nativen Dateien liegen in
+`Native\1.9.0`.
+
 **Neu in 1.8.1: Windows-Update vom November 2026 (KB5132688).** Es hat die
 drei DWM-Shaderbibliotheken um je sechs fremde Funktionen erweitert; die sechs
 SDR-Exporte selbst sind byte-identisch geblieben. 1.8.0 hat die Bibliotheken
 noch an ihre Prüfsummen gebunden und deshalb gesperrt. Jetzt werden sie
 strukturell geprüft (gültiger Container, genau ein Exportpaar desselben
 Profils, D3D-Reflection passend zur Funktionsliste), sodass auch solche
-Updates keine neue Version mehr brauchen. Die nativen Dateien liegen in
-`Native\1.8.1`.
+Updates keine neue Version mehr brauchen.
 
 **Neu in 1.8.0: Windows-Updates ohne neue App-Version.** Die globale
 SDR-Korrektur ist nicht mehr an eine Liste bestimmter `dwmcore.dll`-Dateien
@@ -23,7 +33,7 @@ gebunden, sondern an das geprüfte SDR-Shadermanifest. Ein Windows-Update, das
 diese Shader nicht ändert, braucht deshalb keine neue HDR-Calibrate-Version;
 nach dem Update genügt der übliche 5-Sekunden-Test. Ändert ein Update die
 Shader, bleibt der Schreibpfad gesperrt und die App sagt, dass eine neue
-Version nötig ist. Details unter „Fail-closed-Kompatibilität“.
+Version nötig ist. Details unter „Kompatibilität mit Windows-Updates“.
 
 **Neu in 1.7.5 (Fehlerbehebungen):** Eine beim 5-Sekunden-Test abgelehnte
 UAC-Abfrage lässt den bisherigen Testnachweis und die Startfreigabe unverändert;
@@ -370,26 +380,39 @@ abgenommen. Der
 Laufzeitschreiber überträgt nur die tatsächlich abweichenden Bytebereiche und
 liest sie sofort zur Kontrolle zurück.
 
-## Fail-closed-Kompatibilität
+## Kompatibilität mit Windows-Updates
 
-Freigegeben wird nicht eine bestimmte `dwmcore.dll`, sondern ihr
-SDR-Shadermanifest: die sechs SDR→scRGB-Exporte (FL9.1, FL9.3, FL10) mit ihren
-DXBC-Prüfsummen, Slotgrößen, Chunkfolge und Exportnamen. Jedes Exportpaar muss
-genau einmal in genau einer eigenen Profilbibliothek desselben Profils liegen,
-deren Containerprüfsumme gültig ist und deren D3D-Reflection exakt die
-verzeichneten Funktionen mit der erwarteten Export-ABI meldet. Die übrigen
-Funktionen dieser Bibliotheken dürfen sich ändern (bisher 115/115/83 bis
-139/139/107 Funktionen, Exportpaar an Index 10/11 bzw. 16/17). Nur wenn das
-alles zutrifft, ist der Schreibpfad offen.
+Freigegeben wird nicht eine bestimmte `dwmcore.dll`, sondern das, was der Patch
+ändert: die sechs SDR→scRGB-Exporte (FL9.1, FL9.3, FL10) und darin die vier
+Konstanten der sRGB-Kurve. Die App erkennt die Exporte in jeder `dwmcore.dll`
+an folgenden Merkmalen:
 
-**Ein Windows-Update braucht deshalb keine neue HDR-Calibrate-Version**, solange
-es diese Shader nicht ändert. Ändert es auch nur ein Byte darin, bleibt der
-Schreibpfad gesperrt und die App meldet, dass eine neue Version nötig ist.
-Unabhängig davon gilt nach jedem Update:
+- genau sechs Funktionen mit den beiden Exportnamen, eine je Profil und Art
+  (Alpha/Opaque), jede mit gültiger DXBC-Prüfsumme und den erwarteten Chunks;
+- jedes Exportpaar liegt genau einmal in einer eigenen Profilbibliothek mit
+  gültiger Containerprüfsumme, deren D3D-Reflection exakt die verzeichneten
+  Funktionen meldet; an der Position der Exporte stehen Name, Feature-Level und
+  Schnittstelle (Parameter, Rückgabe, Flags) wie erwartet;
+- im Shadercode kommt jede der vier Konstanten genau einmal vor, und zwar als
+  Sofortwert-Operand ihrer Rechenoperation: 0,055 in ADD, 1/1,055 und 2,4 in
+  MUL, 0,04045 in GE. Der Befehlsstrom wird dafür vollständig durchlaufen.
+
+Stimmt die Prüfsumme eines Exports mit dem bekannten Manifest überein, gilt er
+als vorab geprüft (bisher in allen Builds von 1591 bis 9974 der Fall). Hat
+Windows ihn neu kompiliert, wird er an den Merkmalen oben automatisch erkannt,
+aber ausdrücklich als nicht vorab geprüft gemeldet. Die übrigen Funktionen der
+Bibliotheken dürfen sich ändern (bisher 115/115/83 bis 139/139/107 Funktionen,
+Exportpaar an Index 10/11 bzw. 16/17).
+
+**Ein Windows-Update braucht deshalb normalerweise keine neue
+HDR-Calibrate-Version.** Nur wenn eines der Merkmale nicht mehr zutrifft,
+bleibt der Schreibpfad gesperrt und die App meldet, dass eine neue Version
+nötig ist. Unabhängig davon gilt nach jedem Update:
 
 - Vor dem Anwenden ist der überwachte 5-Sekunden-Test mit unabhängigem
-  Watchdog nötig; bei einem neuen, noch nicht vorab geprüften Build weist die
-  App ausdrücklich darauf hin.
+  Watchdog nötig; bei einem neuen Build und erst recht bei neu kompilierten
+  Shadern weist die App ausdrücklich darauf hin. Bei automatisch erkannten
+  Shadern ist dieser Test die einzige Prüfung der tatsächlichen Bildwirkung.
 - Schreibplan und Startfreigabe sind an den SHA-256 der getesteten Datei und an
   Build, UBR und `dwm.exe` gebunden. Frühere Startfreigaben gelten nach einem
   Update nicht weiter: erneut testen, anwenden und die Startaktivierung

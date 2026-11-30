@@ -301,7 +301,7 @@ namespace HDRCalibrate.Tests
             var install = Path.Combine(baseDirectory, "Install");
             var outside = Path.Combine(baseDirectory, "Outside");
             var link = Path.Combine(install, "Native");
-            var victim = Path.Combine(outside, "1.8.1", "HDRCalibrate.SelectiveDwmHook.dll");
+            var victim = Path.Combine(outside, "1.9.0", "HDRCalibrate.SelectiveDwmHook.dll");
             try
             {
                 Directory.CreateDirectory(install);
@@ -310,7 +310,7 @@ namespace HDRCalibrate.Tests
                 var source = Path.Combine(baseDirectory, "new.dll");
                 File.WriteAllText(source, "new");
                 Check(CreateJunction(link, outside), "The junction below the install directory could not be created.");
-                var relative = @"Native\1.8.1\HDRCalibrate.SelectiveDwmHook.dll";
+                var relative = @"Native\1.9.0\HDRCalibrate.SelectiveDwmHook.dll";
                 var transaction = new FileTransaction(install, null);
                 Expect<IOException>(() => transaction.Put(source, relative), "Setup wrote through a junction below its root.");
                 Check(!transaction.TryRemove(relative), "Setup moved a file reached through a junction.");

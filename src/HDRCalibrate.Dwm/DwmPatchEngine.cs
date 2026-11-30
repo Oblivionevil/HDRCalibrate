@@ -52,6 +52,7 @@ namespace HDRCalibrate.Dwm
                         Message = "DWM-SDR-Shaderprüfung erfolgreich; neutrale Werte benötigen keinen Patch.",
                         DwmCoreVersion = compatibility.DwmCoreVersion,
                         DwmCoreVerifiedBuild = compatibility.IsVerifiedBuild,
+                        RecognizedShaderCount = compatibility.RecognizedShaderCount,
                         PatchPlanFingerprint = string.Empty,
                         Diagnostics = diagnostics
                     };
@@ -77,6 +78,7 @@ namespace HDRCalibrate.Dwm
                     Message = "DWM-SDR-Shaderprüfung erfolgreich.",
                     DwmCoreVersion = compatibility.DwmCoreVersion,
                     DwmCoreVerifiedBuild = compatibility.IsVerifiedBuild,
+                    RecognizedShaderCount = compatibility.RecognizedShaderCount,
                     PatchedShaderCount = rewriteReport.PatchedShaderCount,
                     PatchedConstantVectorCount = rewriteReport.PatchedConstantVectorCount,
                     ChangedByteCount = rewriteReport.ChangedByteCount,

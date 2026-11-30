@@ -26,6 +26,8 @@ namespace HDRCalibrate.Tests
                 Run("Installed dwmcore six-export manifest", TestDwmCoreCompatibility);
                 Run("DWM compatibility follows the SDR shader manifest, not the file hash", TestDwmCoreAlteredFileRejected);
                 Run("Updates that change only other library functions stay compatible", TestComponentStoreDwmCoreCopies);
+                Run("A recompiled SDR export is recognized by its anchored sRGB constants", TestRecompiledExportRecognized);
+                Run("A recompiled SDR export without the sRGB constant roles is rejected", TestRecompiledExportWithoutAnchorsRejected);
                 Run("DWM ABI-preserving constant patch dry-run", TestDwmShaderRewrite);
                 Run("All non-target DWM shader bytes remain unchanged", TestDwmNonTargetShadersUnchanged);
                 Run("DWM constant patch boundary matrix", TestDwmShaderRewriteBoundaryMatrix);
@@ -488,6 +490,126 @@ namespace HDRCalibrate.Tests
             {
                 if (File.Exists(path)) File.Delete(path);
             }
+        }
+
+        // Simulates Windows recompiling the FL10 alpha export: its compiler string
+        // changes, so its checksum no longer matches the manifest. Optionally one
+        // constant loses its role. All enclosing container checksums are renewed.
+        private static byte[] CreateRecompiledImage(bool breakOffsetConstant)
+        {
+            var image = File.ReadAllBytes(DwmCoreInspector.GetSystemDwmCorePath());
+            var blobs = DxbcContainer.FindAll(image);
+            var export = blobs.Single(blob => string.Equals(DxbcContainer.GetStoredChecksumHex(image, blob),
+                "4CDE30EDFF9BEE225DA9465FDF59CD84", StringComparison.OrdinalIgnoreCase));
+            var creator = System.Text.Encoding.ASCII.GetBytes("HLSL Shader Compiler 10.1");
+            var at = IndexOf(image, creator, export.Offset, export.Size);
+            Assert(at > 0, "The compiler string of the FL10 alpha export was not found.");
+            image[at + creator.Length - 1] = (byte)'2';
+            if (breakOffsetConstant)
+            {
+                // 0.055 -> 0.056 in all three components: the sRGB offset disappears.
+                var shader = export.GetChunk("SHDR");
+                var from = BitConverter.GetBytes(0.055f);
+                var to = BitConverter.GetBytes(0.056f);
+                var needle = from.Concat(from).Concat(from).ToArray();
+                var offset = IndexOf(image, needle, shader.DataOffset, shader.DataSize);
+                Assert(offset > 0, "The sRGB offset constant was not found.");
+                for (var component = 0; component < 3; component++)
+                    Buffer.BlockCopy(to, 0, image, offset + component * 4, 4);
+            }
+            foreach (var blob in blobs.Where(blob => blob.Offset <= export.Offset && blob.EndOffset >= export.EndOffset)
+                .OrderBy(blob => blob.Size))
+                DxbcContainer.UpdateChecksum(image, blob);
+            return image;
+        }
+
+        private static void TestRecompiledExportRecognized()
+        {
+            var path = Path.Combine(Path.GetTempPath(), "HDRCalibrate_Recompiled_" + Guid.NewGuid().ToString("N") + ".dll");
+            try
+            {
+                var image = CreateRecompiledImage(false);
+                File.WriteAllBytes(path, image);
+                var result = DwmCoreInspector.InspectFile(path);
+                Assert(result.IsCompatible && result.RecognizedShaderCount == 1 && result.ValidatedSdrShaderCount == 6,
+                    "A recompiled SDR export with intact sRGB constants was not recognized: " + result.Reason);
+                Assert(result.Reason.Contains("neu kompiliert") && result.Reason.Contains("nicht vorab geprüft"),
+                    "The automatic recognition was not reported as unchecked.");
+                var patched = DwmShaderRewriter.Rewrite(image, new CalibrationSettings { Gamma = 2.2, ApplySdrGammaCorrection = true },
+                    out var report);
+                Assert(report.PatchedShaderCount == 6 && report.PatchedConstantVectorCount == 24 && patched.Length == image.Length,
+                    "The recompiled export was not patched exactly like a checked one.");
+            }
+            finally
+            {
+                if (File.Exists(path)) File.Delete(path);
+            }
+        }
+
+        private static void TestRecompiledExportWithoutAnchorsRejected()
+        {
+            var image = CreateRecompiledImage(true);
+            var rejected = false;
+            try
+            {
+                DwmShaderRewriter.Rewrite(image, new CalibrationSettings { Gamma = 2.2, ApplySdrGammaCorrection = true }, out _);
+            }
+            catch (InvalidDataException ex)
+            {
+                rejected = ex.Message.Contains("sRGB-Offset");
+            }
+            Assert(rejected, "A recompiled export without the sRGB offset constant was patched.");
+
+            // A constant moved into another operation keeps its bytes but loses its role.
+            var moved = File.ReadAllBytes(DwmCoreInspector.GetSystemDwmCorePath());
+            var blobs = DxbcContainer.FindAll(moved);
+            var export = blobs.Single(blob => string.Equals(DxbcContainer.GetStoredChecksumHex(moved, blob),
+                "4CDE30EDFF9BEE225DA9465FDF59CD84", StringComparison.OrdinalIgnoreCase));
+            var shader = export.GetChunk("SHDR");
+            var exponent = BitConverter.GetBytes(2.4f);
+            var at = IndexOf(moved, exponent.Concat(exponent).Concat(exponent).ToArray(), shader.DataOffset, shader.DataSize);
+            Assert(at > 4, "The exponent constant was not found.");
+            // Turn its MUL into an ADD (opcode bits only, length unchanged).
+            var instruction = shader.DataOffset + 8;
+            while (true)
+            {
+                var token = BitConverter.ToUInt32(moved, instruction);
+                var length = (int)((token >> 24) & 0x7F) * 4;
+                Assert(length > 0, "The SHDR instruction stream could not be walked.");
+                if (instruction < at && at < instruction + length)
+                {
+                    Assert((token & 0x7FF) == 56, "The exponent is not a MUL operand in the reference export.");
+                    var changed = BitConverter.GetBytes((token & ~0x7FFu) | 0u);
+                    Buffer.BlockCopy(changed, 0, moved, instruction, 4);
+                    break;
+                }
+                instruction += length;
+            }
+            foreach (var blob in blobs.Where(blob => blob.Offset <= export.Offset && blob.EndOffset >= export.EndOffset)
+                .OrderBy(blob => blob.Size))
+                DxbcContainer.UpdateChecksum(moved, blob);
+            rejected = false;
+            try
+            {
+                DwmShaderRewriter.Rewrite(moved, new CalibrationSettings { Gamma = 2.2, ApplySdrGammaCorrection = true }, out _);
+            }
+            catch (InvalidDataException ex)
+            {
+                rejected = ex.Message.Contains("Exponent") && ex.Message.Contains("kein Operand");
+            }
+            Assert(rejected, "A constant outside its sRGB operation was patched.");
+        }
+
+        private static int IndexOf(byte[] haystack, byte[] needle, int start, int length)
+        {
+            for (var index = start; index <= start + length - needle.Length; index++)
+            {
+                var match = true;
+                for (var offset = 0; offset < needle.Length && match; offset++)
+                    match = haystack[index + offset] == needle[offset];
+                if (match) return index;
+            }
+            return -1;
         }
 
         private static void TestComponentStoreDwmCoreCopies()
